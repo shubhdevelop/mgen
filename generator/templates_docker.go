@@ -1,0 +1,340 @@
+package generator
+
+
+func (g *Generator) generateDockerfile() error {
+	content, err := g.executeTemplate(dockerfileTemplate, g.spec)
+	if err != nil {
+		return err
+	}
+	return g.writeFile("Dockerfile", content)
+}
+
+func (g *Generator) generateDockerCompose() error {
+	content, err := g.executeTemplate(dockerComposeTemplate, g.spec)
+	if err != nil {
+		return err
+	}
+	return g.writeFile("docker-compose.yml", content)
+}
+
+func (g *Generator) generateAirConfig() error {
+	content, err := g.executeTemplate(airConfigTemplate, g.spec)
+	if err != nil {
+		return err
+	}
+	return g.writeFile(".air.toml", content)
+}
+
+func (g *Generator) generateEnvTemplate() error {
+	content, err := g.executeTemplate(envTemplate, g.spec)
+	if err != nil {
+		return err
+	}
+	return g.writeFile(".env", content)
+}
+
+const dockerfileTemplate = `############################
+# Dev (hot reload) image
+############################
+FROM golang:{{.Runtime.GoVersion}}-alpine AS dev
+
+WORKDIR /app
+
+# Tools needed for 'go install' and module fetching.
+RUN apk add --no-cache ca-certificates git
+
+# Install hot-reload tool.
+RUN go install github.com/air-verse/air@v1.61.5
+
+EXPOSE {{.Service.Port}}
+
+# In dev we rely on bind-mounting the source (docker-compose) and 'air' will:
+# - rebuild on changes
+# - restart the binary
+CMD ["air", "-c", ".air.toml"]
+
+############################
+# Build (production) image
+############################
+FROM golang:{{.Runtime.GoVersion}}-alpine AS builder
+
+WORKDIR /app
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+RUN go build -o {{.Service.Name}} ./cmd/server/main.go
+
+############################
+# Runtime (production)
+############################
+FROM alpine:latest
+
+WORKDIR /app
+
+COPY --from=builder /app/{{.Service.Name}} .
+
+EXPOSE {{.Service.Port}}
+
+CMD ["./{{.Service.Name}}"]
+`
+
+const dockerComposeTemplate = `version: '3.8'
+
+services:
+  # MongoDB for data persistence
+  mongodb:
+    image: mongo:7
+    container_name: mgen-mongodb
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: password
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - mgen-network
+
+  # {{.Service.Name | toTitle}} Service
+  {{.Service.Name}}:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dev
+    container_name: mgen-{{.Service.Name}}
+    ports:
+      - "{{.Service.Port}}:{{.Service.Port}}"
+    env_file:
+      - .env
+    environment:
+      - LOG_LEVEL=debug
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo-distributor:4317
+      - OTEL_SERVICE_NAME={{.Service.Name}}
+    volumes:
+      - ./:/app
+      - {{.Service.Name | replaceHyphens}}_go_mod_cache:/go/pkg/mod
+      - {{.Service.Name | replaceHyphens}}_go_build_cache:/root/.cache/go-build
+    depends_on:
+      - mongodb
+      - tempo-distributor
+    networks:
+      - mgen-network
+
+  # Tempo Distributor (multi-instance mode)
+  tempo-distributor:
+    image: grafana/tempo:latest
+    container_name: mgen-tempo-distributor
+    user: "0:0"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: [ "-config.file=/etc/tempo.yaml", "-target=distributor" ]
+    volumes:
+      - ./tempo.yaml:/etc/tempo.yaml
+    ports:
+      - "4317:4317"  # OTLP gRPC
+      - "4318:4318"  # OTLP HTTP
+      - "7947:7946"  # Memberlist port (different external port to avoid conflict)
+    networks:
+      - mgen-network
+    hostname: tempo-distributor
+    depends_on:
+      - tempo-ingester
+
+  # Tempo Ingester (multi-instance mode)
+  tempo-ingester:
+    image: grafana/tempo:latest
+    container_name: mgen-tempo-ingester
+    user: "0:0"
+    command: [ "-config.file=/etc/tempo.yaml", "-target=ingester" ]
+    volumes:
+      - ./tempo.yaml:/etc/tempo.yaml
+      - tempo_data:/tmp/tempo
+    ports:
+      - "7946:7946"  # Memberlist port for ring coordination
+    networks:
+      - mgen-network
+    hostname: tempo-ingester
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3200/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 30s
+
+  # Tempo Query Frontend (multi-instance mode)
+  tempo-query-frontend:
+    image: grafana/tempo:latest
+    container_name: mgen-tempo-query-frontend
+    user: "0:0"
+    command: [ "-config.file=/etc/tempo.yaml", "-target=query-frontend" ]
+    volumes:
+      - ./tempo.yaml:/etc/tempo.yaml
+    ports:
+      - "9095:9095"  # Frontend gRPC
+    networks:
+      - mgen-network
+    hostname: tempo-query-frontend
+    depends_on:
+      - tempo-ingester
+      - tempo-distributor
+
+  # Tempo Metrics Generator (multi-instance mode)
+  tempo-metrics-generator:
+    image: grafana/tempo:latest
+    container_name: mgen-tempo-metrics-generator
+    user: "0:0"
+    command: [ "-config.file=/etc/tempo.yaml", "-target=metrics-generator" ]
+    volumes:
+      - ./tempo.yaml:/etc/tempo.yaml
+      - tempo_data:/tmp/tempo
+    networks:
+      - mgen-network
+    hostname: tempo-metrics-generator
+    depends_on:
+      - tempo-ingester
+      - prometheus
+
+  # Tempo Querier (multi-instance mode)
+  tempo-querier:
+    image: grafana/tempo:latest
+    container_name: mgen-tempo-querier
+    user: "0:0"
+    command: [ "-config.file=/etc/tempo.yaml", "-target=querier" ]
+    volumes:
+      - ./tempo.yaml:/etc/tempo.yaml
+      - tempo_data:/tmp/tempo
+    ports:
+      - "3200:3200"  # Tempo UI
+    networks:
+      - mgen-network
+    hostname: tempo-querier
+    depends_on:
+      - tempo-ingester
+      - tempo-distributor
+      - tempo-query-frontend
+      - tempo-metrics-generator
+
+  # Loki for log aggregation
+  loki:
+    image: grafana/loki:latest
+    container_name: mgen-loki
+    ports:
+      - "3100:3100"
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - loki_data:/loki
+    networks:
+      - mgen-network
+
+  # Promtail for log collection
+  promtail:
+    image: grafana/promtail:latest
+    container_name: mgen-promtail
+    user: "0:0"  # Run as root to access Docker socket
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./promtail-config.yml:/etc/promtail/config.yml
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/log:/var/log:ro
+      - promtail_positions:/tmp
+    command: -config.file=/etc/promtail/config.yml
+    ports:
+      - "9080:9080"
+    networks:
+      - mgen-network
+    depends_on:
+      - loki
+
+  # Prometheus for metrics
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: mgen-prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # Allow Prometheus to reach host services
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      # Required for Tempo metrics-generator remote_write.
+      - '--web.enable-remote-write-receiver'
+    networks:
+      - mgen-network
+
+  # Grafana for visualization
+  grafana:
+    image: grafana/grafana:latest
+    container_name: mgen-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml
+    networks:
+      - mgen-network
+    depends_on:
+      - prometheus
+      - loki
+      - tempo-querier
+      - tempo-query-frontend
+
+volumes:
+  mongodb_data:
+  tempo_data:
+  loki_data:
+  prometheus_data:
+  grafana_data:
+  promtail_positions:
+  {{.Service.Name | replaceHyphens}}_go_mod_cache:
+  {{.Service.Name | replaceHyphens}}_go_build_cache:
+
+networks:
+  mgen-network:
+    driver: bridge
+`
+
+const airConfigTemplate = `root = "."
+tmp_dir = "tmp"
+
+[build]
+  cmd = "go build -o ./tmp/{{.Service.Name}} ./cmd/server/main.go"
+  bin = "./tmp/{{.Service.Name}}"
+  delay = 250
+  exclude_dir = ["tmp", ".git", "vendor"]
+  include_ext = ["go", "mod", "sum", "yaml", "yml", "json", "env"]
+
+[log]
+  time = true
+
+[misc]
+  clean_on_exit = true
+`
+
+const envTemplate = `# Environment Variables
+# This file is loaded automatically by the application
+# For production, use actual environment variables instead
+
+{{range .Env}}
+# {{.Name}}
+{{if eq .Name "DATABASE_URL"}}{{.Name}}=mongodb://admin:password@mongodb:27017{{else if .Sensitive}}{{.Name}}=your-secret-here-use-strong-random-string{{else}}{{.Name}}={{if eq .Type "string"}}your-value-here{{else}}{{.Type}}-value{{end}}{{end}}
+{{end}}
+
+# Server Configuration
+PORT={{.Service.Port}}
+LOG_LEVEL=info
+
+# OpenTelemetry Configuration
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
+OTEL_SERVICE_NAME={{.Service.Name}}
+`

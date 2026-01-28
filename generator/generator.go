@@ -1,3 +1,4 @@
+
 package generator
 
 import (
@@ -23,21 +24,22 @@ func New(spec *config.ServiceSpec, outputDir string) *Generator {
 	}
 
 	g.funcMap = template.FuncMap{
-		"toLower":     strings.ToLower,
-		"toUpper":     strings.ToUpper,
-		"toTitle":     strings.Title,
-		"toCamel":     toCamelCase,
-		"toSnake":     toSnakeCase,
-		"trimPrefix":  strings.TrimPrefix,
-		"trimSuffix":  strings.TrimSuffix,
-		"contains":    strings.Contains,
-		"join":        strings.Join,
-		"split":       strings.Split,
-		"replace":     strings.ReplaceAll,
-		"goType":      g.goType,
-		"mongoType":   g.mongoType,
-		"validationTag": g.validationTag,
-		"routeParams": g.extractRouteParams,
+		"toLower":        strings.ToLower,
+		"toUpper":        strings.ToUpper,
+		"toTitle":        strings.Title,
+		"toCamel":        toCamelCase,
+		"toSnake":        toSnakeCase,
+		"trimPrefix":     strings.TrimPrefix,
+		"trimSuffix":     strings.TrimSuffix,
+		"contains":       strings.Contains,
+		"join":           strings.Join,
+		"split":          strings.Split,
+		"replace":        strings.ReplaceAll,
+		"replaceHyphens": func(s string) string { return strings.ReplaceAll(s, "-", "_") },
+		"goType":         g.goType,
+		"mongoType":      g.mongoType,
+		"validationTag":  g.validationTag,
+		"routeParams":    g.extractRouteParams,
 	}
 
 	return g
@@ -65,6 +67,14 @@ func (g *Generator) Generate() error {
 		{"clients", g.generateClients},
 		{"server", g.generateServer},
 		{"main", g.generateMain},
+		{"dockerfile", g.generateDockerfile},
+		{"docker-compose", g.generateDockerCompose},
+		{"air-config", g.generateAirConfig},
+		{"env-template", g.generateEnvTemplate},
+		{"prometheus-config", g.generatePrometheusConfig},
+		{"tempo-config", g.generateTempoConfig},
+		{"promtail-config", g.generatePromtailConfig},
+		{"grafana-datasources", g.generateGrafanaDatasources},
 	}
 
 	for _, gen := range generators {
@@ -91,6 +101,7 @@ func (g *Generator) createDirectories() error {
 		"internal/client",
 		"internal/server",
 		"api",
+		"grafana",
 	}
 
 	for _, dir := range dirs {

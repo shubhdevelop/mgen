@@ -1,14 +1,14 @@
 version: v2
 
 service:
-  name: validation-engine
-  module: github.com/shubhdevelop/validation-engine
-  description: Validation engine service
+  name: simple-service
+  module: github.com/shubhdevelop/simple-service
+  description: Simple service
   port: 8080
 
 runtime:
   language: go
-  go_version: "1.23"
+  go_version: "1.24"
   http:
     framework: chi
     base_path: /api/v1
@@ -23,7 +23,7 @@ telemetry:
   tracing:
     provider: otel
     exporter: otlp
-    service_name: validation-engine
+    service_name: simple-service
   metrics:
     provider: prometheus
     path: /metrics
