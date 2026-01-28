@@ -11,15 +11,42 @@ import (
 )
 
 type Generator struct {
-	spec      *config.ServiceSpec
-	outputDir string
-	funcMap   template.FuncMap
+	spec                 *config.ServiceSpec
+	outputDir            string   // base output (e.g. "microservices" or "./generated")
+	serviceOutputDir     string   // where service code goes (outputDir or outputDir/serviceName)
+	observabilityOutputDir string // where observability configs go (empty or outputDir/observability)
+	sharedLibsOutputDir  string  // where shared libraries go (empty or outputDir/shared-libs)
+	layout               string   // "flat" or "microservices"
+	useSharedLibs        bool     // whether to generate/use shared libraries
+	sharedLibsModule     string   // Go module path for shared libraries
+	funcMap              template.FuncMap
 }
 
-func New(spec *config.ServiceSpec, outputDir string) *Generator {
+func New(spec *config.ServiceSpec, outputDir string, layout string, useSharedLibs bool, sharedLibsModule string) *Generator {
+	if layout == "" {
+		layout = "flat"
+	}
+	serviceOut := outputDir
+	observabilityOut := ""
+	sharedLibsOut := ""
+	if layout == "microservices" {
+		serviceOut = filepath.Join(outputDir, spec.Service.Name)
+		observabilityOut = filepath.Join(outputDir, "observability")
+		if useSharedLibs {
+			sharedLibsOut = filepath.Join(outputDir, "shared-libs")
+		}
+	} else if useSharedLibs {
+		sharedLibsOut = filepath.Join(outputDir, "shared-libs")
+	}
 	g := &Generator{
-		spec:      spec,
-		outputDir: outputDir,
+		spec:                 spec,
+		outputDir:            outputDir,
+		serviceOutputDir:     serviceOut,
+		observabilityOutputDir: observabilityOut,
+		sharedLibsOutputDir:   sharedLibsOut,
+		layout:               layout,
+		useSharedLibs:        useSharedLibs,
+		sharedLibsModule:     sharedLibsModule,
 	}
 
 	g.funcMap = template.FuncMap{
@@ -60,6 +87,7 @@ func (g *Generator) Generate() error {
 		{"errors", g.generateErrors},
 		{"middleware", g.generateMiddleware},
 		{"telemetry", g.generateTelemetry},
+		{"go-mod", g.generateGoMod},
 		{"repositories", g.generateRepositories},
 		{"services", g.generateServices},
 		{"handlers", g.generateHandlers},
@@ -71,6 +99,9 @@ func (g *Generator) Generate() error {
 		{"dockerignore", g.generateDockerIgnore},
 		{"air-config", g.generateAirConfig},
 		{"env-template", g.generateEnvTemplate},
+		{"observability-compose", g.generateObservabilityCompose},
+		{"microservices-readme", g.generateMicroservicesReadme},
+		{"shared-libs", g.generateSharedLibs},
 		{"prometheus-config", g.generatePrometheusConfig},
 		{"tempo-config", g.generateTempoConfig},
 		{"promtail-config", g.generatePromtailConfig},
@@ -88,6 +119,7 @@ func (g *Generator) Generate() error {
 }
 
 func (g *Generator) createDirectories() error {
+	base := g.serviceOutputDir
 	dirs := []string{
 		"cmd/server",
 		"internal/config",
@@ -101,21 +133,61 @@ func (g *Generator) createDirectories() error {
 		"internal/client",
 		"internal/server",
 		"api",
-		"grafana",
 	}
-
 	for _, dir := range dirs {
-		path := filepath.Join(g.outputDir, dir)
+		path := filepath.Join(base, dir)
 		if err := os.MkdirAll(path, 0755); err != nil {
 			return err
 		}
 	}
-
+	if g.layout == "microservices" {
+		if err := os.MkdirAll(filepath.Join(g.observabilityOutputDir, "grafana"), 0755); err != nil {
+			return err
+		}
+	}
+	if g.useSharedLibs && g.sharedLibsOutputDir != "" {
+		sharedDirs := []string{
+			"middleware",
+			"telemetry",
+			"errors",
+			"types",
+		}
+		for _, dir := range sharedDirs {
+			if err := os.MkdirAll(filepath.Join(g.sharedLibsOutputDir, dir), 0755); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
+// writeFile writes to the service output directory.
 func (g *Generator) writeFile(path string, content string) error {
+	fullPath := filepath.Join(g.serviceOutputDir, path)
+	return os.WriteFile(fullPath, []byte(content), 0644)
+}
+
+// writeObservabilityFile writes to the observability output directory (microservices layout only).
+func (g *Generator) writeObservabilityFile(path string, content string) error {
+	if g.observabilityOutputDir == "" {
+		return g.writeFile(path, content)
+	}
+	fullPath := filepath.Join(g.observabilityOutputDir, path)
+	return os.WriteFile(fullPath, []byte(content), 0644)
+}
+
+// writeBaseFile writes to the base output directory (e.g. microservices/README.md).
+func (g *Generator) writeBaseFile(path string, content string) error {
 	fullPath := filepath.Join(g.outputDir, path)
+	return os.WriteFile(fullPath, []byte(content), 0644)
+}
+
+// writeSharedLibsFile writes to the shared libraries output directory.
+func (g *Generator) writeSharedLibsFile(path string, content string) error {
+	if g.sharedLibsOutputDir == "" {
+		return fmt.Errorf("shared libraries not enabled")
+	}
+	fullPath := filepath.Join(g.sharedLibsOutputDir, path)
 	return os.WriteFile(fullPath, []byte(content), 0644)
 }
 

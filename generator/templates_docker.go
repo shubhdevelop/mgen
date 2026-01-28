@@ -10,7 +10,18 @@ func (g *Generator) generateDockerfile() error {
 }
 
 func (g *Generator) generateDockerCompose() error {
-	content, err := g.executeTemplate(dockerComposeTemplate, g.spec)
+	var content string
+	var err error
+	if g.layout == "microservices" {
+		data := map[string]interface{}{
+			"Service":        g.spec.Service,
+			"Runtime":        g.spec.Runtime,
+			"UseSharedLibs":  g.useSharedLibs,
+		}
+		content, err = g.executeTemplate(dockerComposeServiceOnlyTemplate, data)
+	} else {
+		content, err = g.executeTemplate(dockerComposeTemplate, g.spec)
+	}
 	if err != nil {
 		return err
 	}
@@ -41,6 +52,55 @@ func (g *Generator) generateDockerIgnore() error {
 	return g.writeFile(".dockerignore", content)
 }
 
+// generateObservabilityCompose creates docker-compose.observability.yml in observability/ (microservices layout only).
+func (g *Generator) generateObservabilityCompose() error {
+	if g.layout != "microservices" {
+		return nil
+	}
+	// When included from service dir, paths are relative to the first file (service's compose), so use ../observability/
+	data := map[string]interface{}{
+		"Spec":              g.spec,
+		"ObservabilityPath": "../observability",
+	}
+	content, err := g.executeTemplate(dockerComposeObservabilityTemplate, data)
+	if err != nil {
+		return err
+	}
+	return g.writeObservabilityFile("docker-compose.observability.yml", content)
+}
+
+// generateMicroservicesReadme creates README.md in the microservices root (microservices layout only).
+func (g *Generator) generateMicroservicesReadme() error {
+	if g.layout != "microservices" {
+		return nil
+	}
+	svc := g.spec.Service.Name
+	sharedLibsNote := ""
+	if g.useSharedLibs {
+		sharedLibsNote = "- **shared-libs/** – Shared libraries (middleware, telemetry, errors, types)\n"
+	}
+	content := "# Microservices\n\nGenerated microservices layout with shared observability" +
+		func() string {
+			if g.useSharedLibs {
+				return " and shared libraries"
+			}
+			return ""
+		}() + ".\n\n## Structure\n\n" +
+		"- **observability/** – Shared observability stack (Tempo, Loki, Prometheus, Grafana, Promtail)\n" +
+		sharedLibsNote +
+		"- **" + svc + "/** – This service (add more services by running mgen again with different specs)\n\n" +
+		"## Quick Start\n\n### 1. Start observability stack (once)\n\n" +
+		"```bash\ncd observability\ndocker-compose -f docker-compose.observability.yml up -d\n```\n\n" +
+		"### 2. Start a service\n\n" +
+		"```bash\ncd " + svc + "\n# Create .env from env-template or copy .env.example\n" +
+		"docker-compose -f docker-compose.yml -f ../observability/docker-compose.observability.yml up\n```\n\n" +
+		"Or run the service locally (with observability stack running):\n\n" +
+		"```bash\ncd " + svc + "\ngo mod tidy\nexport OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318\n" +
+		"go run cmd/server/main.go\n```\n\n" +
+		"### 3. Add another service\n\nGenerate a new service into this folder, then add it to observability/prometheus.yml scrape configs.\n"
+	return g.writeBaseFile("README.md", content)
+}
+
 const dockerfileTemplate = `############################
 # Dev (hot reload) image
 ############################
@@ -59,8 +119,8 @@ EXPOSE {{.Service.Port}}
 # In dev we rely on bind-mounting the source (docker-compose) and 'air' will:
 # - rebuild on changes
 # - restart the binary
-# Create tmp directory and download dependencies, then start air
-CMD sh -c "mkdir -p tmp && go mod download && air -c .air.toml"
+# Create tmp directory, download dependencies, do initial build, then start air
+CMD sh -c "mkdir -p tmp && go mod download && go build -o ./tmp/{{.Service.Name}} ./cmd/server/main.go && air -c .air.toml"
 
 ############################
 # Build (production) image
@@ -351,10 +411,259 @@ networks:
     driver: bridge
 `
 
+// dockerComposeServiceOnlyTemplate is used for microservices layout: app + mongodb only.
+// Run with: docker-compose -f docker-compose.yml -f ../observability/docker-compose.observability.yml up
+const dockerComposeServiceOnlyTemplate = `# Service-only compose. Include shared observability when running:
+#   docker-compose -f docker-compose.yml -f ../observability/docker-compose.observability.yml up
+# Or start observability first: cd ../observability && docker-compose -f docker-compose.observability.yml up -d
+# Then from this dir: docker-compose up
+
+version: '3.8'
+
+services:
+  # MongoDB for this service
+  mongodb:
+    image: mongo:7
+    container_name: mgen-{{.Service.Name}}-mongodb
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: password
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - mgen-network
+    restart: unless-stopped
+    healthcheck:
+      test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/test --quiet
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+  # {{.Service.Name | toTitle}} Service
+  {{.Service.Name}}:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dev
+    container_name: mgen-{{.Service.Name}}
+    ports:
+      - "{{.Service.Port}}:{{.Service.Port}}"
+    env_file:
+      - .env
+    environment:
+      - LOG_LEVEL=debug
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo-distributor:4318
+      - OTEL_SERVICE_NAME={{.Service.Name}}
+    volumes:
+      - ./:/app
+      - {{.Service.Name | replaceHyphens}}_go_mod_cache:/go/pkg/mod
+      - {{.Service.Name | replaceHyphens}}_go_build_cache:/root/.cache/go-build
+      {{- if .UseSharedLibs}}
+      # Mount shared-libs so go.mod replace => ../shared-libs resolves in container
+      - ../shared-libs:/shared-libs
+      {{- end}}
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - mgen-network
+
+volumes:
+  mongodb_data:
+    driver: local
+  {{.Service.Name | replaceHyphens}}_go_mod_cache:
+  {{.Service.Name | replaceHyphens}}_go_build_cache:
+
+networks:
+  mgen-network:
+    driver: bridge
+`
+
+// dockerComposeObservabilityTemplate is the shared observability stack (microservices layout).
+// Paths use ObservabilityPath so when included from a service dir they resolve (e.g. ../observability/tempo.yaml).
+const dockerComposeObservabilityTemplate = `# Shared observability stack. Run from observability/:
+#   docker-compose -f docker-compose.observability.yml up -d
+# Or include from a service: docker-compose -f docker-compose.yml -f ../observability/docker-compose.observability.yml up
+
+version: '3.8'
+
+services:
+  tempo-distributor:
+    image: grafana/tempo:latest
+    container_name: mgen-tempo-distributor
+    user: "0:0"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: [ "-config.file=/etc/tempo.yaml", "-target=distributor" ]
+    volumes:
+      - {{.ObservabilityPath}}/tempo.yaml:/etc/tempo.yaml
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+      - "7947:7946"
+    networks:
+      - mgen-network
+    hostname: tempo-distributor
+    depends_on:
+      - tempo-ingester
+
+  tempo-ingester:
+    image: grafana/tempo:latest
+    container_name: mgen-tempo-ingester
+    user: "0:0"
+    command: [ "-config.file=/etc/tempo.yaml", "-target=ingester" ]
+    volumes:
+      - {{.ObservabilityPath}}/tempo.yaml:/etc/tempo.yaml
+      - tempo_data:/tmp/tempo
+    ports:
+      - "7946:7946"
+    networks:
+      - mgen-network
+    hostname: tempo-ingester
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3200/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 30s
+
+  tempo-query-frontend:
+    image: grafana/tempo:latest
+    container_name: mgen-tempo-query-frontend
+    user: "0:0"
+    command: [ "-config.file=/etc/tempo.yaml", "-target=query-frontend" ]
+    volumes:
+      - {{.ObservabilityPath}}/tempo.yaml:/etc/tempo.yaml
+    ports:
+      - "9095:9095"
+    networks:
+      - mgen-network
+    hostname: tempo-query-frontend
+    depends_on:
+      - tempo-ingester
+      - tempo-distributor
+
+  tempo-metrics-generator:
+    image: grafana/tempo:latest
+    container_name: mgen-tempo-metrics-generator
+    user: "0:0"
+    command: [ "-config.file=/etc/tempo.yaml", "-target=metrics-generator" ]
+    volumes:
+      - {{.ObservabilityPath}}/tempo.yaml:/etc/tempo.yaml
+      - tempo_data:/tmp/tempo
+    networks:
+      - mgen-network
+    hostname: tempo-metrics-generator
+    depends_on:
+      - tempo-ingester
+      - prometheus
+
+  tempo-querier:
+    image: grafana/tempo:latest
+    container_name: mgen-tempo-querier
+    user: "0:0"
+    command: [ "-config.file=/etc/tempo.yaml", "-target=querier" ]
+    volumes:
+      - {{.ObservabilityPath}}/tempo.yaml:/etc/tempo.yaml
+      - tempo_data:/tmp/tempo
+    ports:
+      - "3200:3200"
+    networks:
+      - mgen-network
+    hostname: tempo-querier
+    depends_on:
+      - tempo-ingester
+      - tempo-distributor
+      - tempo-query-frontend
+      - tempo-metrics-generator
+
+  loki:
+    image: grafana/loki:latest
+    container_name: mgen-loki
+    ports:
+      - "3100:3100"
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - loki_data:/loki
+    networks:
+      - mgen-network
+
+  promtail:
+    image: grafana/promtail:latest
+    container_name: mgen-promtail
+    user: "0:0"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - {{.ObservabilityPath}}/promtail-config.yml:/etc/promtail/config.yml
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/log:/var/log:ro
+      - promtail_positions:/tmp
+    command: -config.file=/etc/promtail/config.yml
+    ports:
+      - "9080:9080"
+    networks:
+      - mgen-network
+    depends_on:
+      - loki
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: mgen-prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - {{.ObservabilityPath}}/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.enable-remote-write-receiver'
+    networks:
+      - mgen-network
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: mgen-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - {{.ObservabilityPath}}/grafana/datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml
+    networks:
+      - mgen-network
+    depends_on:
+      - prometheus
+      - loki
+      - tempo-querier
+      - tempo-query-frontend
+
+volumes:
+  tempo_data:
+  loki_data:
+  prometheus_data:
+  grafana_data:
+  promtail_positions:
+
+networks:
+  mgen-network:
+    driver: bridge
+`
+
 const airConfigTemplate = `root = "."
 tmp_dir = "tmp"
 
 [build]
+  prebuild_cmd = ["go mod download"]
   cmd = "go build -o ./tmp/{{.Service.Name}} ./cmd/server/main.go"
   bin = "./tmp/{{.Service.Name}}"
   delay = 250

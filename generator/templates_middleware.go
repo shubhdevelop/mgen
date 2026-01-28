@@ -1,6 +1,11 @@
 package generator
 
 func (g *Generator) generateMiddleware() error {
+	// If using shared libs, create a thin wrapper that imports from shared-libs
+	if g.useSharedLibs {
+		return g.generateMiddlewareWrapper()
+	}
+	
 	tmpl := `package middleware
 
 import (
@@ -45,17 +50,24 @@ type Middleware struct {
 }
 
 // New creates a new middleware instance
-func New(logger *zap.Logger, tracer trace.Tracer, jwtSecret, hmacSecret string) *Middleware {
+func New(logger *zap.Logger, tracer trace.Tracer, jwtSecret, hmacSecret string, rateLimits ...map[string]int) *Middleware {
+	limiters := make(map[string]*rate.Limiter)
+	if len(rateLimits) > 0 && rateLimits[0] != nil {
+		for name, rpm := range rateLimits[0] {
+			limiters[name] = rate.NewLimiter(rate.Limit(rpm/60.0), rpm)
+		}
+	} else {
+		// Default rate limits from spec
+{{range $name, $limit := .RateLimits}}
+		limiters["{{$name}}"] = rate.NewLimiter(rate.Limit({{$limit.RequestsPerMinute}}/60.0), {{$limit.RequestsPerMinute}})
+{{end}}
+	}
 	return &Middleware{
 		logger:     logger,
 		tracer:     tracer,
 		jwtSecret:  []byte(jwtSecret),
 		hmacSecret: []byte(hmacSecret),
-		rateLimiters: map[string]*rate.Limiter{
-{{range $name, $limit := .RateLimits}}
-			"{{$name}}": rate.NewLimiter(rate.Limit({{$limit.RequestsPerMinute}}/60.0), {{$limit.RequestsPerMinute}}),
-{{end}}
-		},
+		rateLimiters: limiters,
 	}
 }
 
@@ -401,5 +413,37 @@ func computeHMAC(message string, secret []byte) string {
 		return err
 	}
 
+	return g.writeFile("internal/middleware/middleware.go", content)
+}
+
+func (g *Generator) generateMiddlewareWrapper() error {
+	// Create a wrapper that re-exports from shared-libs
+	content := `package middleware
+
+import (
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+	
+	shared "` + g.sharedLibsModule + `/middleware"
+)
+
+// Re-export all types and functions
+type CallerContext = shared.CallerContext
+type Middleware = shared.Middleware
+
+var (
+	CallerContextKey = shared.CallerContextKey
+	GetCallerContext = shared.GetCallerContext
+)
+
+// New wraps shared.New with optional rate limits
+func New(logger *zap.Logger, tracer trace.Tracer, jwtSecret, hmacSecret string, rateLimits ...map[string]int) *Middleware {
+	var limits map[string]int
+	if len(rateLimits) > 0 {
+		limits = rateLimits[0]
+	}
+	return shared.New(logger, tracer, jwtSecret, hmacSecret, limits)
+}
+`
 	return g.writeFile("internal/middleware/middleware.go", content)
 }

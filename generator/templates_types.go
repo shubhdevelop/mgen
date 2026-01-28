@@ -45,6 +45,11 @@ type {{$modelName}} struct {
 }
 
 func (g *Generator) generateErrors() error {
+	// If using shared libs, create a thin wrapper that imports from shared-libs
+	if g.useSharedLibs {
+		return g.generateErrorsWrapper()
+	}
+	
 	tmpl := `package errors
 
 import (
@@ -99,4 +104,30 @@ func IsRetryable(err error) bool {
 	}
 
 	return g.writeFile("internal/errors/errors.go", content)
+}
+
+func (g *Generator) generateErrorsWrapper() error {
+	// Create a wrapper that re-exports from shared-libs
+	content := `package errors
+
+// Re-export from shared library
+import shared "` + g.sharedLibsModule + `/errors"
+
+// Re-export all types and functions
+type AppError = shared.AppError
+
+var (
+	IsRetryable = shared.IsRetryable
+)
+
+// Re-export error constructors
+{{range $name, $def := .Errors}}
+var New{{$name | toTitle}} = shared.New{{$name | toTitle}}
+{{end}}
+`
+	contentTmpl, err := g.executeTemplate(content, g.spec)
+	if err != nil {
+		return err
+	}
+	return g.writeFile("internal/errors/errors.go", contentTmpl)
 }

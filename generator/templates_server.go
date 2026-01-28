@@ -72,7 +72,16 @@ func (s *Server) Start() error {
 	{{end}}
 
 	// Setup middleware
+	{{if .UseSharedLibs}}
+	rateLimits := map[string]int{
+	{{range $name, $limit := .RateLimits}}
+		"{{$name}}": {{$limit.RequestsPerMinute}},
+	{{end}}
+	}
+	mw := middleware.New(s.logger, s.telemetry.Tracer, s.config.JwtPUBLICKEY, s.config.ServiceAUTHSECRET, rateLimits)
+	{{else}}
 	mw := middleware.New(s.logger, s.telemetry.Tracer, s.config.JwtPUBLICKEY, s.config.ServiceAUTHSECRET)
+	{{end}}
 
 	// Setup router
 	r := chi.NewRouter()
@@ -86,10 +95,10 @@ func (s *Server) Start() error {
 	r.Use(chimiddleware.Timeout({{.Runtime.HTTP.TimeoutMs}} * time.Millisecond))
 
 	// Metrics endpoint
-	r.Handle("{{.Telemetry.Metrics.Path}}", telemetry.MetricsHandler())
+	r.Handle("{{or .Telemetry.Metrics.Path "/metrics"}}", telemetry.MetricsHandler())
 
 	// API routes
-	r.Route("{{.Runtime.HTTP.BasePath}}", func(r chi.Router) {
+	r.Route("{{or .Runtime.HTTP.BasePath "/api/v1"}}", func(r chi.Router) {
 {{range $route := .Routes}}
 		{{if eq $route.Name "Health"}}
 		r.Get("{{$route.Path}}", {{range $serviceName, $serviceDef := $.Services}}{{$serviceName | toCamel | toLower}}Handler{{end}}.Health)
@@ -199,7 +208,19 @@ func (s *Server) route{{$route.Name}}(mw *middleware.Middleware, handler *handle
 {{end}}
 `
 
-	content, err := g.executeTemplate(tmpl, g.spec)
+	// Pass spec plus shared libs info
+	data := map[string]interface{}{
+		"Service":         g.spec.Service,
+		"Runtime":         g.spec.Runtime,
+		"Routes":          g.spec.Routes,
+		"Repositories":    g.spec.Repositories,
+		"Services":        g.spec.Services,
+		"Dependencies":    g.spec.Dependencies,
+		"RateLimits":      g.spec.RateLimits,
+		"UseSharedLibs":   g.useSharedLibs,
+		"SharedLibsModule": g.sharedLibsModule,
+	}
+	content, err := g.executeTemplate(tmpl, data)
 	if err != nil {
 		return err
 	}

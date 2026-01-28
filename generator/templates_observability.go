@@ -5,7 +5,7 @@ func (g *Generator) generatePrometheusConfig() error {
 	if err != nil {
 		return err
 	}
-	return g.writeFile("prometheus.yml", content)
+	return g.writeObservabilityFile("prometheus.yml", content)
 }
 
 func (g *Generator) generateTempoConfig() error {
@@ -13,7 +13,7 @@ func (g *Generator) generateTempoConfig() error {
 	if err != nil {
 		return err
 	}
-	return g.writeFile("tempo.yaml", content)
+	return g.writeObservabilityFile("tempo.yaml", content)
 }
 
 func (g *Generator) generatePromtailConfig() error {
@@ -21,7 +21,7 @@ func (g *Generator) generatePromtailConfig() error {
 	if err != nil {
 		return err
 	}
-	return g.writeFile("promtail-config.yml", content)
+	return g.writeObservabilityFile("promtail-config.yml", content)
 }
 
 func (g *Generator) generateGrafanaDatasources() error {
@@ -29,7 +29,7 @@ func (g *Generator) generateGrafanaDatasources() error {
 	if err != nil {
 		return err
 	}
-	return g.writeFile("grafana/datasources.yml", content)
+	return g.writeObservabilityFile("grafana/datasources.yml", content)
 }
 
 const prometheusConfigTemplate = `global:

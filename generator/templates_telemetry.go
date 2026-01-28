@@ -1,6 +1,11 @@
 package generator
 
 func (g *Generator) generateTelemetry() error {
+	// If using shared libs, create a thin wrapper that imports from shared-libs
+	if g.useSharedLibs {
+		return g.generateTelemetryWrapper()
+	}
+	
 	tmpl := `package telemetry
 
 import (
@@ -187,5 +192,27 @@ func InFlightDec() {
 		return err
 	}
 
+	return g.writeFile("internal/telemetry/telemetry.go", content)
+}
+
+func (g *Generator) generateTelemetryWrapper() error {
+	// Create a wrapper that re-exports from shared-libs
+	content := `package telemetry
+
+// Re-export from shared library
+import shared "` + g.sharedLibsModule + `/telemetry"
+
+// Re-export all types and functions
+type Telemetry = shared.Telemetry
+
+var (
+	Setup            = shared.Setup
+	Close            = (*shared.Telemetry).Close
+	MetricsHandler   = shared.MetricsHandler
+	RecordHTTPMetrics = shared.RecordHTTPMetrics
+	InFlightInc      = shared.InFlightInc
+	InFlightDec      = shared.InFlightDec
+)
+`
 	return g.writeFile("internal/telemetry/telemetry.go", content)
 }
