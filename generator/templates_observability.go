@@ -125,7 +125,7 @@ metrics_generator:
 overrides:
   defaults:
     metrics_generator:
-      processors: [service-graphs, span-metrics]
+      processors: [service-graphs, span-metrics, 'localblocks']
 `
 
 const promtailConfigTemplate = `server:

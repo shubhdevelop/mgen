@@ -13,7 +13,7 @@ import (
 	"go.uber.org/zap/zapcore"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -122,11 +122,11 @@ func setupLogger(logLevel string) (*zap.Logger, error) {
 }
 
 func setupTracing(ctx context.Context, serviceName string) (*sdktrace.TracerProvider, error) {
-	// Create OTLP trace exporter
+	// Create OTLP trace exporter using HTTP (instead of gRPC to reduce binary size)
 	exporter, err := otlptrace.New(
 		ctx,
-		otlptracegrpc.NewClient(
-			otlptracegrpc.WithInsecure(),
+		otlptracehttp.NewClient(
+			otlptracehttp.WithInsecure(),
 		),
 	)
 	if err != nil {

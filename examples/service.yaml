@@ -8,7 +8,7 @@ service:
 
 runtime:
   language: go
-  go_version: "1.24"
+  go_version: "1.25.5"
   http:
     framework: chi
     base_path: /api/v1

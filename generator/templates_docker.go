@@ -33,6 +33,14 @@ func (g *Generator) generateEnvTemplate() error {
 	return g.writeFile(".env", content)
 }
 
+func (g *Generator) generateDockerIgnore() error {
+	content, err := g.executeTemplate(dockerIgnoreTemplate, g.spec)
+	if err != nil {
+		return err
+	}
+	return g.writeFile(".dockerignore", content)
+}
+
 const dockerfileTemplate = `############################
 # Dev (hot reload) image
 ############################
@@ -51,7 +59,8 @@ EXPOSE {{.Service.Port}}
 # In dev we rely on bind-mounting the source (docker-compose) and 'air' will:
 # - rebuild on changes
 # - restart the binary
-CMD ["air", "-c", ".air.toml"]
+# Create tmp directory and download dependencies, then start air
+CMD sh -c "mkdir -p tmp && go mod download && air -c .air.toml"
 
 ############################
 # Build (production) image
@@ -60,23 +69,44 @@ FROM golang:{{.Runtime.GoVersion}}-alpine AS builder
 
 WORKDIR /app
 
-COPY go.mod go.sum ./
-RUN go mod download
+# Install build dependencies in one layer
+RUN apk add --no-cache git ca-certificates tzdata
 
+# Copy go mod files first for better layer caching
+COPY go.mod go.sum* ./
+
+# Download dependencies (cached layer if go.mod unchanged)
+RUN go mod download && go mod verify
+
+# Copy source code
 COPY . .
 
-RUN go build -o {{.Service.Name}} ./cmd/server/main.go
+# Build for production (no optimization flags - keeps debug info for troubleshooting)
+RUN GOOS=linux GOARCH=amd64 go build \
+    -o {{.Service.Name}} \
+    ./cmd/server/main.go
 
 ############################
 # Runtime (production)
 ############################
-FROM alpine:latest
+FROM alpine:3.20
+
+# Install only ca-certificates for HTTPS and tzdata for timezone support
+RUN apk --no-cache add ca-certificates tzdata && \
+    update-ca-certificates && \
+    rm -rf /var/cache/apk/*
 
 WORKDIR /app
 
-COPY --from=builder /app/{{.Service.Name}} .
+# Create non-root user for security
+RUN addgroup -g 1000 appuser && \
+    adduser -D -u 1000 -G appuser appuser
+
+COPY --from=builder --chown=appuser:appuser /app/{{.Service.Name}} .
 
 EXPOSE {{.Service.Port}}
+
+USER appuser
 
 CMD ["./{{.Service.Name}}"]
 `
@@ -111,7 +141,7 @@ services:
       - .env
     environment:
       - LOG_LEVEL=debug
-      - OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo-distributor:4317
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo-distributor:4318
       - OTEL_SERVICE_NAME={{.Service.Name}}
     volumes:
       - ./:/app
@@ -335,6 +365,63 @@ PORT={{.Service.Port}}
 LOG_LEVEL=info
 
 # OpenTelemetry Configuration
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 OTEL_SERVICE_NAME={{.Service.Name}}
+`
+
+const dockerIgnoreTemplate = `# Git
+.git
+.gitignore
+.gitattributes
+
+# Documentation
+*.md
+README.md
+LICENSE
+
+# IDE
+.vscode
+.idea
+*.swp
+*.swo
+*~
+
+# Docker
+Dockerfile
+.dockerignore
+docker-compose.yml
+
+# CI/CD
+.github
+.gitlab-ci.yml
+
+# Development
+.air.toml
+.env
+.env.local
+*.log
+
+# Test files
+*_test.go
+test/
+tests/
+
+# Build artifacts
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+{{.Service.Name}}
+
+# Monitoring configs (if not needed in image)
+prometheus.yml
+promtail-config.yml
+tempo.yaml
+grafana/
+
+# Temporary files
+tmp/
+temp/
+*.tmp
 `

@@ -1,4 +1,3 @@
-
 package generator
 
 import (
@@ -69,6 +68,7 @@ func (g *Generator) Generate() error {
 		{"main", g.generateMain},
 		{"dockerfile", g.generateDockerfile},
 		{"docker-compose", g.generateDockerCompose},
+		{"dockerignore", g.generateDockerIgnore},
 		{"air-config", g.generateAirConfig},
 		{"env-template", g.generateEnvTemplate},
 		{"prometheus-config", g.generatePrometheusConfig},
