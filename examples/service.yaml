@@ -1,0 +1,260 @@
+version: v2
+
+service:
+  name: validation-engine
+  module: github.com/shubhdevelop/validation-engine
+  description: Validation engine service
+  port: 8080
+
+runtime:
+  language: go
+  go_version: "1.23"
+  http:
+    framework: chi
+    base_path: /api/v1
+    timeout_ms: 30000
+
+---
+
+telemetry:
+  logging:
+    provider: zap
+    level: info
+  tracing:
+    provider: otel
+    exporter: otlp
+    service_name: validation-engine
+  metrics:
+    provider: prometheus
+    path: /metrics
+
+---
+
+env:
+  - name: DATABASE_URL
+    type: string
+    required: true
+
+  - name: JWT_PUBLIC_KEY
+    type: string
+    required: true
+
+  - name: SERVICE_AUTH_SECRET
+    type: string
+    required: true
+    sensitive: true
+
+  - name: BILLING_SERVICE_BASE_URL
+    type: string
+    required: true
+
+---
+
+auth:
+  caller_context:
+    fields:
+      type: enum(public, service)
+      id: string
+      scopes: string[]
+
+  strategies:
+    public:
+      type: jwt
+      header: Authorization
+      scheme: Bearer
+      issuer: https://auth.acme.com
+      claims:
+        user_id: uuid
+        scopes: string[]
+
+    service:
+      type: hmac
+      signature_header: X-Service-Signature
+      identity_header: X-Service-Name
+      key_env: SERVICE_AUTH_SECRET
+
+---
+
+errors:
+  BAD_REQUEST:
+    status: 400
+    retryable: false
+  UNAUTHORIZED:
+    status: 401
+    retryable: false
+  FORBIDDEN:
+    status: 403
+    retryable: false
+  NOT_FOUND:
+    status: 404
+    retryable: false
+  CONFLICT:
+    status: 409
+    retryable: false
+  INTERNAL:
+    status: 500
+    retryable: true
+
+---
+
+rate_limits:
+  public:
+    requests_per_minute: 600
+  service:
+    requests_per_minute: 10000
+
+---
+
+types:
+  CreateUserRequest:
+    fields:
+      email: string|email|required
+      password: string|min=8|required
+
+  UpdateUserRequest:
+    fields:
+      email: string|email|optional
+
+  UserResponse:
+    fields:
+      id: uuid
+      email: string
+      billing_status: string
+      created_at: time
+
+---
+
+routes:
+  - name: CreateUser
+    method: POST
+    path: /users
+    auth:
+      allow:
+        public:
+          required: true
+          scopes: [admin]
+    rate_limit: public
+    body:
+      type: CreateUserRequest
+    response:
+      status: 201
+      type: UserResponse
+    errors: [BAD_REQUEST, CONFLICT, INTERNAL]
+
+  - name: GetUser
+    method: GET
+    path: /users/{id}
+    auth:
+      allow:
+        public:
+          required: true
+          scopes: [user, admin]
+        service:
+          required: true
+          services: [billing-service, order-service]
+    rate_limit: public
+    params:
+      path:
+        id: uuid
+    response:
+      status: 200
+      type: UserResponse
+    errors: [NOT_FOUND, FORBIDDEN, INTERNAL]
+
+  - name: UpdateUser
+    method: PATCH
+    path: /users/{id}
+    auth:
+      allow:
+        public:
+          required: true
+          scopes: [user]
+    rate_limit: public
+    params:
+      path:
+        id: uuid
+    body:
+      type: UpdateUserRequest
+    response:
+      status: 200
+      type: UserResponse
+    errors: [BAD_REQUEST, FORBIDDEN, INTERNAL]
+
+  - name: Health
+    method: GET
+    path: /health
+    auth:
+      allow:
+        public:
+          required: false
+        service:
+          required: false
+    rate_limit: service
+    response:
+      status: 200
+      type: string
+
+---
+
+repositories:
+  UserRepository:
+    kind: mongodb
+    methods:
+      - name: Create
+        input: CreateUserRequest
+        output: User
+      - name: GetByID
+        input: uuid
+        output: User
+      - name: Update
+        input: UpdateUserRequest
+        output: User
+
+---
+
+services:
+  UserService:
+    uses:
+      - UserRepository
+      - BillingClient
+    methods:
+      - name: CreateUser
+        input: CreateUserRequest
+        output: UserResponse
+
+      - name: GetUser
+        input:
+          id: uuid
+        output: UserResponse
+
+      - name: UpdateUser
+        input:
+          id: uuid
+          data: UpdateUserRequest
+        output: UserResponse
+
+---
+
+dependencies:
+  - service: billing-service
+    client: http
+    auth: service
+    base_url_env: BILLING_SERVICE_BASE_URL
+    timeout_ms: 5000
+    methods:
+      - name: GetBillingStatus
+        method: GET
+        path: /billing/{user_id}
+        params:
+          path:
+            user_id: uuid
+        response:
+          type: string
+
+---
+
+clients:
+  frontend:
+    language: typescript
+    output: api/frontend.gen.ts
+    style: fetch
