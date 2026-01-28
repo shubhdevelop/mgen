@@ -146,46 +146,53 @@ func (s *Server) connectMongoDB(ctx context.Context) error {
 {{if ne $route.Name "Health"}}
 func (s *Server) route{{$route.Name}}(mw *middleware.Middleware, handler *handler.{{range $serviceName, $serviceDef := $.Services}}{{$serviceName}}{{end}}Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Apply rate limiting
-		mw.RateLimit("{{$route.RateLimit}}")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Apply authentication
-			{{$hasPublicAuth := false}}
-			{{$hasServiceAuth := false}}
-			{{$publicRequired := false}}
-			{{$serviceRequired := false}}
-			{{$publicScopes := ""}}
-			{{$serviceAllowed := ""}}
-			{{range $authType, $authReq := $route.Auth.Allow}}
-				{{if eq $authType "public"}}
-					{{$hasPublicAuth = true}}
-					{{if $authReq.Required}}
-						{{$publicRequired = true}}
-					{{end}}
-					{{range $scope := $authReq.Scopes}}
-						{{$publicScopes = printf "%s\"%s\"," $publicScopes $scope}}
-					{{end}}
+		{{$hasPublicAuth := false}}
+		{{$hasServiceAuth := false}}
+		{{$publicRequired := false}}
+		{{$serviceRequired := false}}
+		{{$publicScopes := ""}}
+		{{$serviceAllowed := ""}}
+		{{range $authType, $authReq := $route.Auth.Allow}}
+			{{if eq $authType "public"}}
+				{{$hasPublicAuth = true}}
+				{{if $authReq.Required}}
+					{{$publicRequired = true}}
 				{{end}}
-				{{if eq $authType "service"}}
-					{{$hasServiceAuth = true}}
-					{{if $authReq.Required}}
-						{{$serviceRequired = true}}
-					{{end}}
-					{{range $svc := $authReq.Services}}
-						{{$serviceAllowed = printf "%s\"%s\"," $serviceAllowed $svc}}
-					{{end}}
+				{{range $scope := $authReq.Scopes}}
+					{{$publicScopes = printf "%s\"%s\"," $publicScopes $scope}}
 				{{end}}
 			{{end}}
+			{{if eq $authType "service"}}
+				{{$hasServiceAuth = true}}
+				{{if $authReq.Required}}
+					{{$serviceRequired = true}}
+				{{end}}
+				{{range $svc := $authReq.Services}}
+					{{$serviceAllowed = printf "%s\"%s\"," $serviceAllowed $svc}}
+				{{end}}
+			{{end}}
+		{{end}}
 
-			{{if and $hasPublicAuth $publicRequired}}
-			mw.JWTAuth([]string{ {{$publicScopes}} })(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			{{else if and $hasServiceAuth $serviceRequired}}
-			mw.HMACAuth([]string{ {{$serviceAllowed}} })(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			{{else}}
-			mw.OptionalAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			{{end}}
+		{{if or $publicRequired $serviceRequired}}
+		// Apply authentication first - supports both HMAC (inter-service) and JWT (public)
+		{{if $serviceAllowed}}
+		mw.Auth([]string{ {{$publicScopes}} }, []string{ {{$serviceAllowed}} })(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		{{else}}
+		mw.Auth([]string{ {{$publicScopes}} }, []string{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		{{end}}
+			// Apply rate limiting based on caller type (service or public)
+			mw.RateLimitByCaller(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				handler.{{$route.Name}}(w, r)
 			})).ServeHTTP(w, r)
 		})).ServeHTTP(w, r)
+		{{else}}
+		// No authentication required, apply rate limiting
+		mw.RateLimit("{{$route.RateLimit}}")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mw.OptionalAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				handler.{{$route.Name}}(w, r)
+			})).ServeHTTP(w, r)
+		})).ServeHTTP(w, r)
+		{{end}}
 	}
 }
 {{end}}

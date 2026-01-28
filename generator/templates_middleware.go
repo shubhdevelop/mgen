@@ -110,6 +110,32 @@ func (m *Middleware) RateLimit(limiterName string) func(http.Handler) http.Handl
 	}
 }
 
+// RateLimitByCaller applies rate limiting based on the caller type from context
+// It checks if the caller is "service" (inter-service) or "public" (JWT) and applies the appropriate limit
+func (m *Middleware) RateLimitByCaller(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Get caller context to determine rate limiter
+		caller, ok := GetCallerContext(r.Context())
+		
+		var limiterName string
+		if ok && caller.Type == "service" {
+			// Inter-service calls use service rate limiter
+			limiterName = "service"
+		} else {
+			// Public calls (JWT) or unauthenticated use public rate limiter
+			limiterName = "public"
+		}
+
+		limiter, ok := m.rateLimiters[limiterName]
+		if !ok || limiter.Allow() {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		http.Error(w, "Rate limit exceeded", http.StatusTooManyRequests)
+	})
+}
+
 // JWTAuth validates JWT tokens
 func (m *Middleware) JWTAuth(requiredScopes []string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -204,6 +230,98 @@ func (m *Middleware) HMACAuth(allowedServices []string) func(http.Handler) http.
 				Type:   "service",
 				ID:     serviceName,
 				Scopes: []string{},
+			})
+
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+// Auth handles both HMAC (inter-service) and JWT (public) authentication
+// It tries HMAC first, then falls back to JWT if HMAC is not present
+func (m *Middleware) Auth(requiredScopes []string, allowedServices []string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Try HMAC authentication first (for inter-service calls)
+			signature := r.Header.Get("X-Service-Signature")
+			serviceName := r.Header.Get("X-Service-Name")
+			
+			if signature != "" && serviceName != "" {
+				// Check if service is allowed
+				if len(allowedServices) > 0 && !contains(allowedServices, serviceName) {
+					http.Error(w, "Service not authorized", http.StatusForbidden)
+					return
+				}
+
+				// Verify HMAC signature
+				payload := fmt.Sprintf("%s:%s:%s", r.Method, r.URL.Path, serviceName)
+				expectedMAC := computeHMAC(payload, m.hmacSecret)
+
+				if hmac.Equal([]byte(signature), []byte(expectedMAC)) {
+					// HMAC authentication successful
+					ctx := context.WithValue(r.Context(), CallerContextKey, &CallerContext{
+						Type:   "service",
+						ID:     serviceName,
+						Scopes: []string{},
+					})
+					next.ServeHTTP(w, r.WithContext(ctx))
+					return
+				}
+				// HMAC failed, continue to JWT check
+			}
+
+			// Try JWT authentication (for public calls)
+			authHeader := r.Header.Get("Authorization")
+			if authHeader == "" {
+				http.Error(w, "Missing authorization header", http.StatusUnauthorized)
+				return
+			}
+
+			tokenString := strings.TrimPrefix(authHeader, "Bearer ")
+			if tokenString == authHeader {
+				http.Error(w, "Invalid authorization header format", http.StatusUnauthorized)
+				return
+			}
+
+			token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
+				if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+					return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
+				}
+				return m.jwtSecret, nil
+			})
+
+			if err != nil || !token.Valid {
+				http.Error(w, "Invalid token", http.StatusUnauthorized)
+				return
+			}
+
+			claims, ok := token.Claims.(jwt.MapClaims)
+			if !ok {
+				http.Error(w, "Invalid token claims", http.StatusUnauthorized)
+				return
+			}
+
+			// Extract user ID and scopes
+			userID, _ := claims["user_id"].(string)
+			scopesInterface, _ := claims["scopes"].([]interface{})
+			var scopes []string
+			for _, s := range scopesInterface {
+				if scope, ok := s.(string); ok {
+					scopes = append(scopes, scope)
+				}
+			}
+
+			// Check required scopes (only for JWT/public auth, not for service auth)
+			if len(requiredScopes) > 0 && !hasRequiredScopes(scopes, requiredScopes) {
+				http.Error(w, "Insufficient permissions", http.StatusForbidden)
+				return
+			}
+
+			// Set caller context
+			ctx := context.WithValue(r.Context(), CallerContextKey, &CallerContext{
+				Type:   "public",
+				ID:     userID,
+				Scopes: scopes,
 			})
 
 			next.ServeHTTP(w, r.WithContext(ctx))
