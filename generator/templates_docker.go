@@ -124,9 +124,19 @@ services:
       MONGO_INITDB_ROOT_USERNAME: admin
       MONGO_INITDB_ROOT_PASSWORD: password
     volumes:
+      # Persistent volume for MongoDB data - survives container restarts and removals
       - mongodb_data:/data/db
+      # Optional: Mount config directory if you need custom MongoDB config
+      # - ./mongodb.conf:/etc/mongod.conf:ro
     networks:
       - mgen-network
+    restart: unless-stopped
+    healthcheck:
+      test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/test --quiet
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
 
   # {{.Service.Name | toTitle}} Service
   {{.Service.Name}}:
@@ -320,7 +330,14 @@ services:
       - tempo-query-frontend
 
 volumes:
+  # MongoDB persistent data volume - data persists across container restarts
   mongodb_data:
+    driver: local
+    # Optional: Use a named volume with specific driver options
+    # driver_opts:
+    #   type: none
+    #   o: bind
+    #   device: ./data/mongodb
   tempo_data:
   loki_data:
   prometheus_data:
