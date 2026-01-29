@@ -142,7 +142,7 @@ RUN go mod download && go mod verify
 COPY . .
 
 # Build for production (no optimization flags - keeps debug info for troubleshooting)
-RUN GOOS=linux GOARCH=amd64 go build \
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
     -o {{.Service.Name}} \
     ./cmd/server/main.go
 
