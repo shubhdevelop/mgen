@@ -454,6 +454,7 @@ services:
     env_file:
       - .env
     environment:
+      - PORT={{.Service.Port}}
       - LOG_LEVEL=debug
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo-distributor:4318
       - OTEL_SERVICE_NAME={{.Service.Name}}
@@ -479,7 +480,8 @@ volumes:
 
 networks:
   mgen-network:
-    driver: bridge
+    external: true
+    name: mgen-network
 `
 
 // dockerComposeObservabilityTemplate is the shared observability stack (microservices layout).
@@ -656,6 +658,7 @@ volumes:
 
 networks:
   mgen-network:
+    name: mgen-network
     driver: bridge
 `
 
