@@ -1,0 +1,55 @@
+# Git
+.git
+.gitignore
+.gitattributes
+
+# Documentation
+*.md
+README.md
+LICENSE
+
+# IDE
+.vscode
+.idea
+*.swp
+*.swo
+*~
+
+# Docker
+Dockerfile
+.dockerignore
+docker-compose.yml
+
+# CI/CD
+.github
+.gitlab-ci.yml
+
+# Development
+.air.toml
+.env
+.env.local
+*.log
+
+# Test files
+*_test.go
+test/
+tests/
+
+# Build artifacts
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+simple-service
+
+# Monitoring configs (if not needed in image)
+prometheus.yml
+promtail-config.yml
+tempo.yaml
+grafana/
+
+# Temporary files
+tmp/
+temp/
+*.tmp

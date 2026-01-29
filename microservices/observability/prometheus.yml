@@ -1,0 +1,21 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: 'simple-service'
+    static_configs:
+      - targets: ['host.docker.internal:8080', 'simple-service:8080']  # Host machine service
+        labels:
+          service: 'simple-service' 
+          environment: 'development'
+  - job_name: 'simple-service2'
+    static_configs:
+      - targets: ['host.docker.internal:8081', 'simple-service2:8081']  # Host machine service
+        labels:
+          service: 'simple-service2' 
+          environment: 'development'
+
+  - job_name: 'prometheus'
+    static_configs:           
+      - targets: ['localhost:9090']

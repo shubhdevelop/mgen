@@ -1,0 +1,66 @@
+# Service-only compose. Include shared observability when running:
+#   docker-compose -f docker-compose.yml -f ../observability/docker-compose.observability.yml up
+# Or start observability first: cd ../observability && docker-compose -f docker-compose.observability.yml up -d
+# Then from this dir: docker-compose up
+
+version: '3.8'
+
+services:
+  # MongoDB for this service
+  mongodb:
+    image: mongo:7
+    container_name: mgen-simple-service-mongodb
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: password
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - mgen-network
+    restart: unless-stopped
+    healthcheck:
+      test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/test --quiet
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+  # Simple-Service Service
+  simple-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dev
+    container_name: mgen-simple-service
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      - LOG_LEVEL=debug
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo-distributor:4318
+      - OTEL_SERVICE_NAME=simple-service
+    volumes:
+      - ./:/app
+      - simple_service_go_mod_cache:/go/pkg/mod
+      - simple_service_go_build_cache:/root/.cache/go-build
+      # Mount shared-libs so go.mod replace => ../shared-libs resolves in container
+      - ../shared-libs:/shared-libs
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - mgen-network
+
+volumes:
+  mongodb_data:
+    driver: local
+  simple_service_go_mod_cache:
+  simple_service_go_build_cache:
+
+networks:
+  mgen-network:
+    external: true
+    name: mgen-network

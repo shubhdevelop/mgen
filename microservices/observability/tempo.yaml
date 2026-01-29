@@ -1,0 +1,77 @@
+server:
+  http_listen_port: 3200
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+
+ingester:
+  lifecycler:
+    ring:
+      kvstore:
+        store: memberlist
+      replication_factor: 1
+    num_tokens: 128
+    heartbeat_period: 5s
+    heartbeat_timeout: 1m
+    observe_period: 10s
+    join_after: 0s
+    min_ready_duration: 0s
+  max_block_duration: 5m
+  max_block_bytes: 1048576
+
+memberlist:
+  abort_if_cluster_join_fails: false
+  bind_port: 7946
+  # Explicitly list all Tempo components for ring discovery
+  join_members:
+    - tempo-ingester:7946
+    - tempo-distributor:7946
+    - tempo-querier:7946
+    - tempo-query-frontend:7946
+    - tempo-metrics-generator:7946
+
+querier:
+  frontend_worker:
+    frontend_address: tempo-query-frontend:9095
+
+query_frontend:
+  search:
+    max_duration: 0s
+  # Enable metrics queries from traces
+  trace_by_id:
+    # Tempo requires frontend query shards to be between 2 and 100000.
+    query_shards: 2
+
+storage:
+  trace:
+    backend: local
+    local:
+      path: /tmp/tempo/blocks
+    wal:
+      path: /tmp/tempo/wal
+    pool:
+      max_workers: 100
+      queue_depth: 10000
+
+# Enable metrics generator for TraceQL metrics queries
+metrics_generator:
+  registry:
+    external_labels:
+      source: tempo
+      cluster: docker-compose
+  storage:
+    path: /tmp/tempo/generator/wal
+    remote_write:
+      - url: http://prometheus:9090/api/v1/write
+        send_exemplars: true
+
+overrides:
+  defaults:
+    metrics_generator:
+      processors: [service-graphs, span-metrics, localblocks]

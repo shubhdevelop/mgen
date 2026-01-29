@@ -1,0 +1,16 @@
+root = "."
+tmp_dir = "tmp"
+
+[build]
+  prebuild_cmd = ["go mod download"]
+  cmd = "go build -o ./tmp/simple-service2 ./cmd/server/main.go"
+  bin = "./tmp/simple-service2"
+  delay = 250
+  exclude_dir = ["tmp", ".git", "vendor"]
+  include_ext = ["go", "mod", "sum", "yaml", "yml", "json", "env"]
+
+[log]
+  time = true
+
+[misc]
+  clean_on_exit = true
